@@ -12,7 +12,13 @@
 
 # Bumpy
 
-Bumpy contains the live dashboard from `main` and the independent reminder dashboard at `/reminders/`. The live dashboard retains the existing server, account and Stripe flows. Reminders use the official bot to send a DM; the user records a bump manually there.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:3404a71f2679db8f1d4d7683887f0a55439817d5198125024e47c3c57874e2a7 -->
+
+Bumpy serves the unchanged website capture in `site/source/`. The existing backend, reminder worker and Railway configuration remain in place. The captured site expects different APIs and includes recorded responses and third-party payment links; login, dashboard actions, reminders and payment flows are not integrated with this capture. The application security policy blocks the capture’s inline replay script.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## Setup
 

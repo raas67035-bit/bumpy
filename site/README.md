@@ -8,8 +8,14 @@
 
 <!-- coderabbit-ai-generated-section:v1:0748f3297655316547bc32e981bb9b8b1030c22fa43a9c99a1970b4a613b6c13 -->
 
-The capture is reference material and is not served by the application. Its injected capture script replays recorded API responses, its frontend expects different API endpoints, and it includes payment links from the source site. The homepage has been adapted to the existing backend with local assets; the other captured pages still require adaptation before they can replace the existing pages.
+<!-- coderabbit-ai-generated:v1 -->
 
-The active application and its templates remain under `app/`; Railway and SQLite settings are unchanged.
+<!-- coderabbit-ai-generated-section:v1:5890307c46dee472909fb637d5b278f9c63f9b458ccf9863fd31be7229629f0d -->
+
+The application serves the extracted pages and assets unchanged. The capture contains recorded API responses and payment links belonging to the source site; its frontend expects different APIs from this backend. Existing security headers block its inline replay script. Discord login, dashboard actions and payment flows have not been integrated or verified against this capture.
+
+The backend remains under `app/`; Railway and SQLite settings are retained.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->

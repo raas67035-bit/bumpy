@@ -5,17 +5,15 @@ import sqlite3
 import threading
 import time
 from contextlib import asynccontextmanager
-from pathlib import Path
 from typing import Literal
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
-from fastapi.staticfiles import StaticFiles
-from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 
 from . import bot, discord, engine, notify
+from .. import site
 from .db import db, init, now
 
 load_dotenv()
@@ -47,8 +45,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(bot.router)
-APP_DIR = Path(__file__).resolve().parent
-templates = Jinja2Templates(directory=APP_DIR / "templates")
+app.mount("/assets", site.ArchiveAssets(directory=site.ASSETS))
 
 
 
@@ -102,25 +99,19 @@ def healthz():
 
 
 @app.get("/")
+def home():
+    return site.page("index.html")
+
+
 @app.get("/login")
 @app.get("/dashboard")
-def dashboard(request: Request):
-    user = current(request)
-    schedules = activity = guilds = []
-    if user:
-        guilds = json.loads(user["guilds"])
-        with db() as c:
-            schedules = c.execute(
-                "SELECT * FROM schedules WHERE user_id=? ORDER BY id DESC", (user["id"],)
-            ).fetchall()
-            activity = c.execute(
-                """SELECT a.*, s.guild_name, s.listing FROM activity a JOIN schedules s ON s.id=a.schedule_id
-                WHERE s.user_id=? ORDER BY a.id DESC LIMIT 50""", (user["id"],)
-            ).fetchall()
-    return templates.TemplateResponse(request=request, name="reminders.html", context={
-        "user": user, "schedules": schedules, "activity": activity, "guilds": guilds,
-        "oauth": discord.configured(), "delivery": notify.configured(),
-    })
+def dashboard():
+    return site.page("dashboard.html")
+
+
+@app.get("/{name}.html")
+def archived_html(name: str):
+    return site.html_file(f"{name}.html")
 
 
 app.get("/auth/discord")(discord.start)

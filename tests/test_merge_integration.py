@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from zipfile import ZipFile
 
 import httpx
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -46,24 +47,20 @@ class IntegratedApplicationTests(unittest.TestCase):
     def test_both_sites_and_separate_sessions(self):
         home = self.client.get('/')
         self.assertEqual(home.status_code, 200)
-        self.assertIn('/reminders/', home.text)
-        self.assertIn('/static/landing.js', home.text)
-        self.assertNotIn('<script>', home.text)
         purchase = self.client.get('/purchase')
         self.assertEqual(purchase.status_code, 200)
-        self.assertIn('/static/purchase.js', purchase.text)
-        self.assertNotIn('<script>', purchase.text)
         self.assertEqual(self.client.get('/reminders/').status_code, 200)
         self.client.cookies.set('sid', 'live-session')
         self.client.cookies.set('reminder_sid', 'reminder-session')
         reminder = self.client.get('/reminders/dashboard')
         self.assertEqual(reminder.status_code, 200)
-        self.assertIn('Fixture', reminder.text)
-        self.assertIn('/reminders/api/schedules', self.client.get('/static/reminders-app.js').text)
         self.assertEqual(self.client.get('/api/guilds').status_code, 200)
         dashboard = self.client.get('/dashboard')
         self.assertEqual(dashboard.status_code, 200, dashboard.text)
-        self.assertIn('Promemoria', dashboard.text)
+        with live_db() as c:
+            self.assertIsNotNone(c.execute(
+                "SELECT 1 FROM preferences WHERE user_id=(SELECT id FROM users WHERE username='live-user')"
+            ).fetchone())
         created = self.client.post('/reminders/api/schedules', json={
             'guild_id':'888888888888888888','listing':'DISBOARD','interval_minutes':120,
         })
@@ -74,16 +71,7 @@ class IntegratedApplicationTests(unittest.TestCase):
             'guild_id':'888888888888888888','listing':'DISBOARD','interval_minutes':120,
         }).status_code, 401)
 
-    def test_captured_home_uses_local_prices_and_real_preview_endpoint(self):
-        home = self.client.get('/')
-        self.assertIn('/static/site/landing_2.css', home.text)
-        self.assertIn('/purchase?plan=3', home.text)
-        self.assertIn('$7.99', home.text)
-        self.assertIn('"24": 4799', home.text)
-        self.assertIn('id="slot-count"', home.text)
-        self.assertNotIn('capturedAPIs', home.text)
-        self.assertNotIn('autobumper.cc', home.text)
-        self.assertEqual(self.client.get('/static/site/landing_2.css').status_code, 200)
+    def test_preview_endpoint_uses_real_backend(self):
         self.assertEqual(self.client.post('/api/preview', json={'invite': 'example'}).status_code, 401)
         self.client.cookies.set('sid', 'live-session')
         with patch('app.main.discord.resolve_invite', return_value={
@@ -93,6 +81,40 @@ class IntegratedApplicationTests(unittest.TestCase):
         self.assertEqual(result.status_code, 200)
         self.assertEqual(result.json()['guild_name'], 'Fixture')
         resolve.assert_called_once_with('example')
+
+    def test_archive_routes_serve_original_files(self):
+        routes = {
+            '/': 'index.html', '/features': 'features.html', '/faq': 'faq.html',
+            '/purchase': 'purchase.html', '/purchase?plan=3': 'purchase_plan_3.html',
+            '/purchase?trial=1': 'purchase_trial_1.html', '/fr': 'fr.html',
+            '/de/faq': 'de_faq.html', '/fr/guides/discord-bump-bots': 'fr_guides_discord-bump-bots.html',
+            '/guides/disboard-auto-bump': 'guides_disboard-auto-bump.html',
+            '/terms': 'terms.html', '/privacy': 'privacy.html', '/refunds': 'refunds.html',
+            '/login': 'dashboard.html', '/reminders/': 'index.html',
+            '/reminders/dashboard': 'dashboard.html', '/index_2.html': 'index_2.html',
+            '/fr/dashboard.html': 'dashboard.html', '/de/guides/purchase.html': 'purchase.html',
+            '/guides/dashboard.html': 'dashboard.html', '/reminders/purchase.html': 'purchase.html',
+            '/assets/landing_2.css': 'assets/landing_2.css',
+            '/fr/assets/landing_2.css': 'assets/landing_2.css',
+            '/reminders/assets/landing_2.css': 'assets/landing_2.css',
+            '/assets/asset_58.bin': 'assets/asset_58.bin',
+        }
+        archive = Path(__file__).resolve().parent.parent / 'ss.zip'
+        with ZipFile(archive) as source:
+            for filename in source.namelist():
+                if '/' not in filename and filename.endswith('.html'):
+                    with self.subTest(archive_page=filename):
+                        response = self.client.get('/' + filename)
+                        self.assertEqual(response.status_code, 200)
+                        self.assertEqual(response.content, source.read(filename))
+            for url, filename in routes.items():
+                with self.subTest(url=url):
+                    response = self.client.get(url)
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.content, source.read(filename))
+            self.assertTrue(self.client.get('/assets/asset_58.bin').headers['content-type'].startswith('text/html'))
+        self.assertNotIn("'unsafe-inline'", self.client.get('/').headers['content-security-policy'])
+        self.assertEqual(self.client.get('/guides/does-not-exist').status_code, 404)
 
     def test_reminder_oauth_uses_separate_redirect_and_cookie(self):
         def transport(request):
