@@ -1,17 +1,14 @@
 import os, json, sqlite3, secrets, hashlib, logging
-from pathlib import Path
 from contextlib import asynccontextmanager
 from typing import AsyncIterator, Literal, Any
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request, Response, HTTPException
 from fastapi.responses import JSONResponse, RedirectResponse, PlainTextResponse
-from fastapi.templating import Jinja2Templates
-from fastapi.staticfiles import StaticFiles
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, Field, ConfigDict
 
-from . import billing, bot, catalog, discord, engine, executor, health, metrics, provision
+from . import billing, bot, catalog, discord, engine, executor, health, metrics, provision, site
 from .db import db, init, now, read_counter
 from .vault import seal
 from .reminders import main as reminder_app
@@ -36,9 +33,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
-APP_DIR = Path(__file__).resolve().parent
-app.mount("/static", StaticFiles(directory=APP_DIR / "static"))
-templates = Jinja2Templates(directory=APP_DIR / "templates")
+for prefix in ("/assets", "/fr/assets", "/de/assets", "/guides/assets", "/fr/guides/assets", "/de/guides/assets"):
+    app.mount(prefix, site.ArchiveAssets(directory=site.ASSETS))
 app.include_router(bot.router)
 app.mount("/reminders", reminder_app.app)
 
@@ -198,51 +194,100 @@ def callback(request: Request, state: str = "", code: str = "") -> Response:
     return session(user, res)
 
 
-def public(request: Request, name: str, ctx: dict | None = None) -> Response:
-    base = dict(request=request, bumps=read_counter("bumps_total"), support_url=os.getenv("SUPPORT_URL", ""),
-                plans={n: f"${billing.price(n) / 100:.2f}" for n in (1, 3, 6, 12)}, prices=billing.PRICES)
-    base.update(ctx or {})
-    return templates.TemplateResponse(request=request, name=name, context=base)
-
-
 @app.get("/")
-def root(request: Request) -> Response:
-    return public(request, "landing.html")
+def root() -> Response:
+    return site.page("index.html")
 
 
 @app.get("/features")
-def features(request: Request) -> Response:
-    return public(request, "features.html")
+def features() -> Response:
+    return site.page("features.html")
 
 
 @app.get("/faq")
-def faq(request: Request) -> Response:
-    return public(request, "faq.html")
+def faq() -> Response:
+    return site.page("faq.html")
 
 
 @app.get("/purchase")
-def purchase(request: Request, plan: int = 0, trial: int = 0) -> Response:
-    return public(request, "purchase.html", {"plan": plan, "prices": billing.PRICES})
+def purchase(plan: int = 0, trial: int = 0, quote: int = 0) -> Response:
+    if trial:
+        return site.page("purchase_trial_1.html")
+    if plan in (1, 3, 6):
+        return site.page(f"purchase_plan_{plan}.html")
+    if plan == 12 and quote:
+        return site.page("purchase_plan_12_quote_1.html")
+    return site.page("purchase.html")
 
 
 @app.get("/preview")
-def preview_page(request: Request) -> Response:
-    return public(request, "preview.html")
+def preview_page() -> Response:
+    return site.page("index.html")
 
 
-@app.get("/guides/disboard-auto-bump")
-def g1(request: Request) -> Response:
-    return public(request, "guide_disboard.html")
+@app.get("/guides/{slug}")
+def guide(slug: str) -> Response:
+    if slug.endswith(".html"):
+        return site.html_file(slug)
+    if slug not in {"disboard-auto-bump", "disboard-bump-cooldown", "discord-bump-bots"}:
+        raise HTTPException(404, "Page not found")
+    return site.page(f"guides_{slug}.html")
 
 
-@app.get("/guides/disboard-bump-cooldown")
-def g2(request: Request) -> Response:
-    return public(request, "guide_cooldown.html")
+@app.get("/fr")
+@app.get("/de")
+def language_home(request: Request) -> Response:
+    return site.page(request.url.path[1:] + ".html")
 
 
-@app.get("/guides/discord-bump-bots")
-def g3(request: Request) -> Response:
-    return public(request, "guide_compare.html")
+@app.get("/fr/guides/{slug}")
+@app.get("/de/guides/{slug}")
+def language_guide(request: Request, slug: str) -> Response:
+    if slug.endswith(".html"):
+        return site.html_file(slug)
+    if slug not in {"disboard-auto-bump", "disboard-bump-cooldown", "discord-bump-bots"}:
+        raise HTTPException(404, "Page not found")
+    language = request.url.path.split("/")[1]
+    return site.page(f"{language}_guides_{slug}.html")
+
+
+@app.get("/fr/{name}")
+@app.get("/de/{name}")
+def language_page(request: Request, name: str) -> Response:
+    if name.endswith(".html"):
+        return site.html_file(name)
+    if name not in {"features", "faq"}:
+        raise HTTPException(404, "Page not found")
+    language = request.url.path.split("/")[1]
+    return site.page(f"{language}_{name}.html")
+
+
+@app.get("/{name}.html")
+def archived_html(name: str) -> Response:
+    return site.html_file(f"{name}.html")
+
+
+@app.get("/terms")
+@app.get("/privacy")
+@app.get("/refunds")
+def legal(request: Request) -> Response:
+    return site.page(request.url.path[1:] + ".html")
+
+
+@app.get("/ghost.png")
+def ghost() -> Response:
+    return site.page_asset("ghost_6.png")
+
+
+@app.get("/brands/{name}")
+def brand(name: str) -> Response:
+    assets = {"disboard.png": "disboard_8.png", "paypal.svg": "paypal_13.svg",
+              "bitcoin.svg": "bitcoin_10.svg", "solana.svg": "solana_11.svg",
+              "litecoin.svg": "litecoin_14.svg", "binance.svg": "binance_12.svg",
+              "visa.svg": "visa_17.svg"}
+    if name not in assets:
+        raise HTTPException(404, "Asset not found")
+    return site.page_asset(assets[name])
 
 
 class Waitlist(BaseModel):
@@ -281,39 +326,12 @@ def live() -> dict[str, int]:
 @app.get("/activity")
 @app.get("/server/{server_id}")
 def page(request: Request, server_id: int | None = None) -> Response:
-    view = request.url.path.split("/")[1]
-    ctx: dict[str, Any] = dict(scheduler=ready(), view=view, oauth=discord.configured(), server_id=None,
-                               support_url=os.getenv("SUPPORT_URL", "").strip(), bots=catalog.names())
-    if view == "login":
+    if request.url.path != "/login":
         with db() as c:
-            ctx["registration_open"] = registration_open(c)
-    if view != "login":
-        uid = request.state.uid
-        with db() as c:
-            c.execute("INSERT OR IGNORE INTO preferences(user_id) VALUES(?)", (uid,))
-            ctx["prefs"] = c.execute("SELECT p.*,u.created_at,u.discord_id FROM preferences p JOIN users u ON u.id=p.user_id "
-                                     "WHERE p.user_id=?", (uid,)).fetchone()
-            ctx["count"] = c.execute("SELECT count(*) FROM servers WHERE user_id=?", (uid,)).fetchone()[0]
-            ctx["slots"] = max(billing.slots(uid, c), ctx["count"], 1)
-            ctx["interval"] = int(os.getenv("SPACING_WINDOW", "7200")) / 60
-            ctx["sub"] = c.execute("SELECT * FROM subscriptions WHERE user_id=? AND status IN ('active','trial') ORDER BY id DESC",
-                                   (uid,)).fetchone()
-            if view == "team":
-                ctx["members"] = c.execute("SELECT u.id,u.username FROM viewers v JOIN users u ON u.id=v.member WHERE v.owner=?", (uid,)).fetchall()
-                ctx["shared"] = c.execute("SELECT u.username,s.guild_name,s.state,s.next_bump FROM viewers v "
-                                          "JOIN users u ON u.id=v.owner LEFT JOIN servers s ON s.user_id=v.owner WHERE v.member=?", (uid,)).fetchall()
-            if view == "server":
-                owned(c, uid, server_id or 0)
-                ctx["server_id"] = server_id
-            ctx["accounts"] = c.execute("SELECT id,label,enabled,status,discord_username,invite_state,consecutive_fails "
-                                        "FROM accounts WHERE user_id=?", (uid,)).fetchall()
-            if view == "activity":
-                ctx["events"] = c.execute("SELECT b.*,s.guild_name,s.bot_name,a.label FROM bumps b "
-                                          "JOIN servers s ON s.id=b.server_id LEFT JOIN accounts a ON a.id=b.account_id "
-                                          "WHERE s.user_id=? ORDER BY b.id DESC LIMIT 200", (uid,)).fetchall()
-            if view == "billing":
-                ctx["history"] = c.execute("SELECT * FROM subscriptions WHERE user_id=? ORDER BY id DESC", (uid,)).fetchall()
-    return templates.TemplateResponse(request=request, name="index.html", context=ctx)
+            c.execute("INSERT OR IGNORE INTO preferences(user_id) VALUES(?)", (request.state.uid,))
+            if server_id is not None:
+                owned(c, request.state.uid, server_id)
+    return site.page("dashboard.html")
 
 
 def owned(c, uid: int, id: int):

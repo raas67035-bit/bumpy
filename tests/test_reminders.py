@@ -155,9 +155,12 @@ class ReminderTests(unittest.TestCase):
                     "/auth/discord/callback", params={"state": state, "code": "synthetic"}, follow_redirects=False
                 )
             self.assertEqual(callback.status_code, 303)
-            dashboard = browser.get("/dashboard").text
-            self.assertIn("Manageable server", dashboard)
-            self.assertNotIn("Unmanageable server", dashboard)
+            with db() as c:
+                saved = json.loads(c.execute("SELECT guilds FROM users WHERE discord_id='333'").fetchone()[0])
+            self.assertEqual([g["name"] for g in saved], ["Manageable server"])
+            self.assertEqual(browser.post("/api/schedules", json={
+                "guild_id": "222222222222222222", "listing": "DISBOARD", "interval_minutes": 120,
+            }).status_code, 403)
             self.assertEqual(browser.get("/auth/discord/callback", params={
                 "state": state, "code": "synthetic"
             }).status_code, 400)
